@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101923">
+<title>Walkie Talkie Online</title>
+<style>
+:root{color-scheme:dark;--bg:#101923;--panel:#1a2936;--line:#304657;--muted:#a8bac7;--green:#35ce80}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#29475d,#101923 55%);font-family:Arial,sans-serif;color:#f5f8fa}
+main{max-width:480px;margin:auto;padding:24px 16px 40px}.head{display:flex;align-items:center;gap:12px;margin-bottom:24px}.logo{width:48px;height:48px;border-radius:15px;background:#29485b;display:grid;place-items:center;font-size:25px}.head b{letter-spacing:2px}.head small{display:block;color:var(--muted);margin-top:4px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:20px;margin:14px 0;box-shadow:0 12px 32px #0003}h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}.muted{color:var(--muted);font-size:13px;line-height:1.5}
+button,input{font:inherit}button{width:100%;border:0;border-radius:13px;padding:14px;background:var(--green);color:#062015;font-weight:bold;cursor:pointer;margin-top:10px}button.secondary{background:#30495c;color:#f3f7fa}button:disabled{opacity:.5}
+input{width:100%;padding:14px;border-radius:12px;border:1px solid #40596b;background:#101b25;color:white;font-size:16px;outline:none}label{display:block;font-size:13px;color:#c6d3dc;margin:14px 0 7px}.hidden{display:none!important}
+.status{font-size:11px;color:#b9cad4;margin-left:auto;border:1px solid var(--line);border-radius:30px;padding:7px 10px}
+.roomcode{font-size:25px;font-weight:bold;letter-spacing:4px;color:#a8e5ff;margin:10px 0}.ptt{width:190px;height:190px;border-radius:50%;margin:25px auto 12px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:radial-gradient(circle at 35% 25%,#62dfa0,#13804a 70%);border:8px solid #315d49;color:white;box-shadow:0 0 0 7px #203d30;touch-action:none;user-select:none}.ptt span{font-size:42px}.ptt strong{font-size:13px;letter-spacing:1px}.ptt.talking{background:radial-gradient(circle at 35% 25%,#ff9c82,#ae3834 70%);border-color:#713b39}
+.members{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;margin:15px 0}.member{background:#2b4050;padding:7px 11px;border-radius:20px;font-size:12px}.center{text-align:center}.notice{background:#12212c;border:1px solid #30495a;padding:11px;border-radius:12px;font-size:12px;color:#b7c9d5;margin-top:14px}.footer{text-align:center;color:#718796;font-size:11px;margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+ <header class="head"><div class="logo">📻</div><div><b>WALKIE TALKIE</b><small>Push to Talk • Online</small></div><div class="status" id="status">OFFLINE</div></header>
+
+ <section class="card" id="home">
+  <h1>Walkie Talkie</h1><p class="muted">Pilih menu untuk mulai berkomunikasi.</p>
+  <button id="showCreate">＋ BUAT SERVER</button>
+  <button class="secondary" id="showJoin">GABUNG SERVER</button>
+ </section>
+
+ <section class="card hidden" id="createPage">
+  <h2>Buat Server</h2>
+  <p class="muted">Buat nama dan kode server. Bagikan kode kepada teman.</p>
+  <label for="newServerName">Nama server</label><input id="newServerName" maxlength="32" placeholder="Contoh: Teman Kantor">
+  <label for="newServerCode">Kode server</label><input id="newServerCode" maxlength="12" placeholder="Contoh: TEMANKITA" autocomplete="off">
+  <button id="createServer">BUAT DAN MASUK</button>
+  <button class="secondary back">KEMBALI</button>
+ </section>
+
+ <section class="card hidden" id="joinPage">
+  <h2>Gabung Server</h2>
+  <p class="muted">Masukkan kode server yang diberikan teman.</p>
+  <label for="joinServerCode">Kode server</label><input id="joinServerCode" maxlength="12" placeholder="Masukkan kode server" autocomplete="off">
+  <button id="joinServer">GABUNG SEKARANG</button>
+  <button class="secondary back">KEMBALI</button>
+ </section>
+
+ <section class="card hidden center" id="roomPage">
+  <div style="display:flex;align-items:center;justify-content:space-between"><span class="muted" id="memberCount">MENGHUBUNGKAN...</span><button class="secondary" id="leave" style="width:auto;margin:0;padding:9px 12px">KELUAR</button></div>
+  <h2 id="roomTitle" style="margin-top:16px">Nama Server</h2>
+  <p class="muted">KODE SERVER</p><div class="roomcode" id="roomCodeText"></div>
+  <button class="secondary" id="copyCode">SALIN KODE SERVER</button>
+  <div class="members" id="members"><span class="member">Menunggu anggota...</span></div>
+  <button class="ptt" id="ptt" disabled><span>🎙️</span><strong>TEKAN & TAHAN</strong><small>UNTUK BICARA</small></button>
+  <p class="muted" id="talkStatus">Izinkan akses mikrofon untuk mulai bicara.</p>
+  <div class="notice">Tekan dan tahan tombol saat bicara, lepaskan untuk berhenti. Jangan tutup tab jika ingin tetap terhubung.</div>
+ </section>
+ <p class="footer">WALKIE TALKIE ONLINE</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+/* Konfigurasi Supabase */
+const SUPABASE_URL = "https://ybvduunnrlsxpvpjuuwn.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_RqDAjWb7k53Q0uIw2wXv8w_4gT9vN66";
+
+const $ = id => document.getElementById(id);
+const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const myId = crypto.randomUUID();
+let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false;
+const peers=new Map();
+const rtcConfig={iceServers:[
+ {urls:"stun:stun.l.google.com:19302"},
+ {urls:"stun:stun1.l.google.com:19302"}
+]};
+
+function page(id){["home","createPage","joinPage","roomPage"].forEach(x=>$(x).classList.toggle("hidden",x!==id))}
+function setStatus(t){$("status").textContent=t}
+function beep(f=850,d=.09){try{const c=audioContext||new AudioContext();audioContext=c;const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.001,c.currentTime);g.gain.exponentialRampToValueAtTime(.12,c.currentTime+.01);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+d);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+d+.02)}catch(e){}}
+async function getMicrophone(){
+ if(!navigator.mediaDevices?.getUserMedia)throw Error("Mikrofon memerlukan HTTPS atau localhost.");
+ rawStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+ audioContext=new AudioContext();
+ const source=audioContext.createMediaStreamSource(rawStream);
+ const high=audioContext.createBiquadFilter();high.type="highpass";high.frequency.value=350;
+ const low=audioContext.createBiquadFilter();low.type="lowpass";low.frequency.value=3000;
+ const comp=audioContext.createDynamicsCompressor();comp.threshold.value=-24;comp.ratio.value=5;comp.attack.value=.004;comp.release.value=.15;
+ const dest=audioContext.createMediaStreamDestination();
+ source.connect(high);high.connect(low);low.connect(comp);comp.connect(dest);
+ micTrack=dest.stream.getAudioTracks()[0];micTrack.enabled=false;
+}
+function signal(payload){channel?.send({type:"broadcast",event:"signal",payload:{...payload,from:myId}})}
+function peerFor(id){
+ if(peers.has(id))return peers.get(id);
+ const pc=new RTCPeerConnection(rtcConfig);peers.set(id,pc);
+ pc.addTrack(micTrack,new MediaStream([micTrack]));
+ pc.onicecandidate=e=>{if(e.candidate)signal({to:id,kind:"ice",candidate:e.candidate})};
+ pc.ontrack=e=>{
+  let audio=document.getElementById("audio-"+id);
+  if(!audio){audio=document.createElement("audio");audio.id="audio-"+id;audio.autoplay=true;audio.playsInline=true;audio.hidden=true;document.body.appendChild(audio)}
+  audio.srcObject=e.streams[0];audio.play().catch(()=>{});
+ };
+ pc.onconnectionstatechange=()=>{if(["failed","closed"].includes(pc.connectionState))removePeer(id)};
+ return pc;
+}
+async function offerTo(id){
+ const pc=peerFor(id);
+ try{const offer=await pc.createOffer();await pc.setLocalDescription(offer);signal({to:id,kind:"offer",description:pc.localDescription})}catch(e){console.error(e)}
+}
+async function onSignal(p){
+ if(!p||p.to!==myId||p.from===myId)return;
+ try{
+  if(p.kind==="offer"){const pc=peerFor(p.from);await pc.setRemoteDescription(p.description);const a=await pc.createAnswer();await pc.setLocalDescription(a);signal({to:p.from,kind:"answer",description:pc.localDescription})}
+  if(p.kind==="answer"){const pc=peers.get(p.from);if(pc)await pc.setRemoteDescription(p.description)}
+  if(p.kind==="ice"){const pc=peers.get(p.from);if(pc&&p.candidate)await pc.addIceCandidate(p.candidate)}
+ }catch(e){console.warn(e)}
+}
+function removePeer(id){const pc=peers.get(id);if(pc){pc.close();peers.delete(id)}document.getElementById("audio-"+id)?.remove()}
+function refreshMembers(){
+ const all=Object.values(channel?.presenceState()||{}).flat();
+ $("memberCount").textContent=all.length+" ANGGOTA TERHUBUNG";
+ $("members").innerHTML=all.map(x=>`<span class="member">${x.id===myId?"● ":""}${String(x.name||"Anggota").replace(/[&<>"']/g,"")}</span>`).join("")||'<span class="member">Menunggu anggota...</span>';
+}
+async function enterRoom(code,name){
+ roomCode=code.trim().toUpperCase();roomName=name||"Server "+roomCode;
+ if(!roomCode){alert("Masukkan kode server.");return}
+ if(!/^[A-Z0-9_-]{3,12}$/.test(roomCode)){alert("Kode harus 3–12 karakter: huruf, angka, - atau _.");return}
+ try{
+  setStatus("CONNECTING");await getMicrophone();
+  channel=client.channel("walkie-"+roomCode,{config:{broadcast:{self:false},presence:{key:myId}}});
+  channel.on("broadcast",{event:"signal"},({payload})=>onSignal(payload));
+  channel.on("presence",{event:"sync"},async()=>{
+   refreshMembers();
+   const ids=Object.values(channel.presenceState()).flat().map(x=>x.id).filter(x=>x&&x!==myId);
+   for(const id of ids)if(myId<id&&!peers.has(id))await offerTo(id);
+  });
+  channel.on("presence",{event:"join"},({key})=>{if(key&&key!==myId)setTimeout(()=>{if(myId<key&&!peers.has(key))offerTo(key)},250)});
+  channel.subscribe(async status=>{
+   if(status==="SUBSCRIBED"){
+    await channel.track({id:myId,name:"Anggota"});
+    $("roomTitle").textContent=roomName;$("roomCodeText").textContent=roomCode;
+    $("ptt").disabled=false;page("roomPage");setStatus("ONLINE");refreshMembers();beep(800);
+   }else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"){
+    setStatus("ERROR");alert("Gagal tersambung ke Supabase Realtime. Periksa pengaturan Realtime project.");
+   }
+  });
+ }catch(e){console.error(e);alert("Tidak dapat masuk: "+e.message);await exitRoom()}
+}
+function startTalk(e){e.preventDefault();if(!micTrack||isTalking)return;isTalking=true;micTrack.enabled=true;$("ptt").classList.add("talking");$("ptt").querySelector("strong").textContent="SEDANG BICARA";$("talkStatus").textContent="Suara sedang dikirim...";beep(1050,.07)}
+function stopTalk(e){if(e)e.preventDefault();if(!isTalking)return;isTalking=false;if(micTrack)micTrack.enabled=false;$("ptt").classList.remove("talking");$("ptt").querySelector("strong").textContent="TEKAN & TAHAN";$("talkStatus").textContent="Mikrofon tidak mengirim suara.";beep(620,.1)}
+async function exitRoom(){
+ stopTalk();if(channel){try{await channel.untrack();await client.removeChannel(channel)}catch(e){}channel=null}
+ peers.forEach(pc=>pc.close());peers.clear();document.querySelectorAll('audio[id^="audio-"]').forEach(a=>a.remove());
+ rawStream?.getTracks().forEach(t=>t.stop());rawStream=null;micTrack=null;
+ if(audioContext){await audioContext.close().catch(()=>{});audioContext=null}
+ setStatus("OFFLINE");page("home");
+}
+$("showCreate").onclick=()=>page("createPage");
+$("showJoin").onclick=()=>page("joinPage");
+document.querySelectorAll(".back").forEach(b=>b.onclick=()=>page("home"));
+$("createServer").onclick=()=>{
+ const n=$("newServerName").value.trim(),c=$("newServerCode").value.trim().toUpperCase();
+ if(!n||!c){alert("Isi nama server dan kode server.");return}
+ enterRoom(c,n);
+};
+$("joinServer").onclick=()=>{
+ const c=$("joinServerCode").value.trim().toUpperCase();
+ if(!c){alert("Masukkan kode server teman.");return}
+ enterRoom(c,"Server "+c);
+};
+$("leave").onclick=exitRoom;
+$("copyCode").onclick=async()=>{try{await navigator.clipboard.writeText(roomCode);$("copyCode").textContent="KODE TERSALIN ✓";setTimeout(()=>$("copyCode").textContent="SALIN KODE SERVER",1500)}catch(e){prompt("Salin kode server:",roomCode)}};
+$("ptt").addEventListener("pointerdown",startTalk);
+["pointerup","pointerleave","pointercancel","lostpointercapture"].forEach(ev=>$("ptt").addEventListener(ev,stopTalk));
+$("ptt").addEventListener("contextmenu",e=>e.preventDefault());
+document.addEventListener("visibilitychange",()=>{if(channel&&document.visibilityState==="visible")refreshMembers()});
+window.addEventListener("beforeunload",()=>{if(channel)client.removeChannel(channel)});
+</script>
+</body>
+</html>

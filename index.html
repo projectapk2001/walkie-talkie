@@ -67,6 +67,7 @@ const $ = id => document.getElementById(id);
 const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const myId = crypto.randomUUID();
 let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false, pressHeld=false;
+let audioUnlocked=false;
 const peers=new Map();
 const pendingIce=new Map();
 const rtcConfig={iceServers:[
@@ -123,7 +124,7 @@ async function getMicrophone(){
   comp.threshold.value = -28; comp.knee.value = 8;
   comp.ratio.value = 7; comp.attack.value = 0.003; comp.release.value = 0.12;
   const gain = audioContext.createGain();
-  gain.gain.value = 1.15;
+  gain.gain.value = 1.0;
 
   const dest = audioContext.createMediaStreamDestination();
   source.connect(high);
@@ -151,33 +152,142 @@ async function getMicrophone(){
   micTrack = dest.stream.getAudioTracks()[0];
   micTrack.enabled = false;
 }
-function signal(payload){channel?.send({type:"broadcast",event:"signal",payload:{...payload,from:myId}})}
-function peerFor(id){
- if(peers.has(id))return peers.get(id);
- const pc=new RTCPeerConnection(rtcConfig);peers.set(id,pc);
- pc.addTrack(micTrack,new MediaStream([micTrack]));
- pc.onicecandidate=e=>{if(e.candidate)signal({to:id,kind:"ice",candidate:e.candidate})};
- pc.ontrack=e=>{
+function signal(payload){
+  if(!channel) return;
+  channel.send({type:"broadcast",event:"signal",payload:{...payload,from:myId}})
+    .then(result=>{if(result?.error)console.warn("Signal error:",result.error);})
+    .catch(err=>console.warn("Signal send failed:",err));
+}
+function attachRemoteAudio(id, stream){
   let audio=document.getElementById("audio-"+id);
-  if(!audio){audio=document.createElement("audio");audio.id="audio-"+id;audio.autoplay=true;audio.playsInline=true;audio.hidden=true;document.body.appendChild(audio)}
-  audio.srcObject=e.streams[0];audio.play().catch(()=>{});
- };
- pc.onconnectionstatechange=()=>{if(["failed","closed"].includes(pc.connectionState))removePeer(id)};
- return pc;
+  if(!audio){
+    audio=document.createElement("audio");
+    audio.id="audio-"+id;
+    audio.autoplay=true;
+    audio.playsInline=true;
+    audio.setAttribute("playsinline","");
+    audio.preload="auto";
+    audio.volume=1;
+    document.body.appendChild(audio);
+  }
+  audio.srcObject=stream;
+  if(audioUnlocked){
+    audio.play().then(()=>{
+      $("talkStatus").textContent="Audio teman aktif.";
+    }).catch(err=>{
+      console.warn("Audio playback blocked:",err);
+      $("talkStatus").textContent="Suara diblokir browser. Tekan AKTIFKAN SUARA TEMAN.";
+    });
+  }else{
+    $("talkStatus").textContent="Tekan AKTIFKAN SUARA TEMAN agar suara teman terdengar.";
+  }
+}
+async function unlockRemoteAudio(){
+  audioUnlocked=true;
+  try{
+    if(audioContext && audioContext.state!=="running") await audioContext.resume();
+    const items=[...document.querySelectorAll('audio[id^="audio-"]')];
+    await Promise.all(items.map(a=>a.play().catch(err=>{console.warn("Audio unlock:",err);})));
+    $("enableAudio").textContent="SUARA TEMAN DIAKTIFKAN ✓";
+    $("talkStatus").textContent=items.length
+      ? "Audio teman siap diputar."
+      : "Audio siap. Suara akan terdengar saat teman berbicara.";
+  }catch(err){
+    console.warn(err);
+    $("talkStatus").textContent="Belum bisa mengaktifkan audio. Periksa volume dan izin browser.";
+  }
+}
+function peerFor(id){
+  if(peers.has(id)) return peers.get(id);
+  if(!micTrack) throw new Error("Mikrofon belum siap.");
+  const pc=new RTCPeerConnection(rtcConfig);
+  peers.set(id,pc);
+  pc.addTrack(micTrack,new MediaStream([micTrack]));
+  pc.onicecandidate=e=>{
+    if(e.candidate) signal({to:id,kind:"ice",candidate:e.candidate});
+  };
+  pc.ontrack=e=>{
+    const stream=e.streams?.[0] || new MediaStream([e.track]);
+    attachRemoteAudio(id,stream);
+  };
+  pc.onconnectionstatechange=()=>{
+    console.log("Peer",id,"connection:",pc.connectionState);
+    if(pc.connectionState==="connected"){
+      $("talkStatus").textContent="Terhubung. Tekan dan tahan untuk bicara.";
+    }else if(pc.connectionState==="failed"){
+      $("talkStatus").textContent="Koneksi audio gagal. Coba keluar dan gabung kembali atau gunakan jaringan lain.";
+      removePeer(id);
+    }else if(pc.connectionState==="disconnected"){
+      $("talkStatus").textContent="Koneksi teman terputus sementara. Menunggu jaringan...";
+    }else if(pc.connectionState==="closed"){
+      removePeer(id);
+    }
+  };
+  pc.oniceconnectionstatechange=()=>console.log("ICE",id,pc.iceConnectionState);
+  return pc;
+}
+async function flushPendingIce(id,pc){
+  const queued=pendingIce.get(id)||[];
+  for(const candidate of queued){
+    try{await pc.addIceCandidate(candidate);}
+    catch(err){console.warn("ICE candidate ditolak:",err);}
+  }
+  pendingIce.delete(id);
 }
 async function offerTo(id){
- const pc=peerFor(id);
- try{const offer=await pc.createOffer();await pc.setLocalDescription(offer);signal({to:id,kind:"offer",description:pc.localDescription})}catch(e){console.error(e)}
+  if(!id || id===myId || peers.has(id)) return;
+  const pc=peerFor(id);
+  try{
+    const offer=await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    signal({to:id,kind:"offer",description:pc.localDescription});
+  }catch(e){
+    console.error("Offer gagal:",e);
+    removePeer(id);
+  }
 }
 async function onSignal(p){
- if(!p||p.to!==myId||p.from===myId)return;
- try{
-  if(p.kind==="offer"){const pc=peerFor(p.from);await pc.setRemoteDescription(p.description);const a=await pc.createAnswer();await pc.setLocalDescription(a);signal({to:p.from,kind:"answer",description:pc.localDescription})}
-  if(p.kind==="answer"){const pc=peers.get(p.from);if(pc)await pc.setRemoteDescription(p.description)}
-  if(p.kind==="ice"){const pc=peers.get(p.from);if(pc&&p.candidate)await pc.addIceCandidate(p.candidate)}
- }catch(e){console.warn(e)}
+  if(!p || p.to!==myId || p.from===myId) return;
+  try{
+    if(p.kind==="offer"){
+      let pc=peers.get(p.from);
+      if(!pc) pc=peerFor(p.from);
+      await pc.setRemoteDescription(p.description);
+      await flushPendingIce(p.from,pc);
+      const answer=await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      signal({to:p.from,kind:"answer",description:pc.localDescription});
+    }else if(p.kind==="answer"){
+      const pc=peers.get(p.from);
+      if(pc && !pc.remoteDescription){
+        await pc.setRemoteDescription(p.description);
+        await flushPendingIce(p.from,pc);
+      }
+    }else if(p.kind==="ice" && p.candidate){
+      const pc=peers.get(p.from);
+      if(pc && pc.remoteDescription){
+        await pc.addIceCandidate(p.candidate);
+      }else{
+        const queued=pendingIce.get(p.from)||[];
+        queued.push(p.candidate);
+        pendingIce.set(p.from,queued);
+      }
+    }
+  }catch(e){
+    console.warn("Pemrosesan sinyal gagal:",e);
+  }
 }
-function removePeer(id){const pc=peers.get(id);if(pc){pc.close();peers.delete(id)}document.getElementById("audio-"+id)?.remove()}
+function removePeer(id){
+  const pc=peers.get(id);
+  if(pc){
+    pc.ontrack=null;
+    pc.onicecandidate=null;
+    pc.close();
+    peers.delete(id);
+  }
+  pendingIce.delete(id);
+  document.getElementById("audio-"+id)?.remove();
+}
 function presenceMembers(){return Object.values(channel?.presenceState()||{}).flat();}
 function otherSpeakers(){return presenceMembers().filter(x=>x.id!==myId&&x.talking);}
 function refreshMembers(){
@@ -267,8 +377,10 @@ async function stopTalk(e){
   refreshMembers();
 }
 async function exitRoom(){
- stopTalk();if(channel){try{await channel.untrack();await client.removeChannel(channel)}catch(e){}channel=null}
- peers.forEach(pc=>pc.close());peers.clear();document.querySelectorAll('audio[id^="audio-"]').forEach(a=>a.remove());
+ await stopTalk();
+ if(channel){try{await channel.untrack();await client.removeChannel(channel)}catch(e){console.warn(e)}channel=null}
+ peers.forEach(pc=>pc.close());peers.clear();pendingIce.clear();document.querySelectorAll('audio[id^="audio-"]').forEach(a=>a.remove());
+ audioUnlocked=false;
  rawStream?.getTracks().forEach(t=>t.stop());rawStream=null;micTrack=null;
  if(audioContext){await audioContext.close().catch(()=>{});audioContext=null}
  setStatus("OFFLINE");page("home");
@@ -287,12 +399,13 @@ $("joinServer").onclick=()=>{
  enterRoom(c,"Server "+c);
 };
 $("leave").onclick=exitRoom;
+$("enableAudio").onclick=unlockRemoteAudio;
 $("copyCode").onclick=async()=>{try{await navigator.clipboard.writeText(roomCode);$("copyCode").textContent="KODE TERSALIN ✓";setTimeout(()=>$("copyCode").textContent="SALIN KODE SERVER",1500)}catch(e){prompt("Salin kode server:",roomCode)}};
-$("ptt").addEventListener("pointerdown",startTalk);
+$("ptt").addEventListener("pointerdown",e=>{unlockRemoteAudio();startTalk(e);});
 ["pointerup","pointercancel","lostpointercapture"].forEach(ev=>$("ptt").addEventListener(ev,stopTalk));
 $("ptt").addEventListener("contextmenu",e=>e.preventDefault());
 document.addEventListener("visibilitychange",()=>{if(channel&&document.visibilityState==="visible")refreshMembers()});
-window.addEventListener("beforeunload",()=>{if(channel)client.removeChannel(channel)});
+window.addEventListener("beforeunload",()=>{if(channel)client.removeChannel(channel);peers.forEach(pc=>pc.close());});
 </script>
 </body>
 </html>

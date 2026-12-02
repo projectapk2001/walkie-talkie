@@ -49,6 +49,7 @@ input{width:100%;padding:14px;border-radius:12px;border:1px solid #40596b;backgr
   <h2 id="roomTitle" style="margin-top:16px">WALKIE TALKIE</h2>
   <p class="muted">KODE SERVER</p><div class="roomcode" id="roomCodeText"></div>
   <button class="secondary" id="copyCode">SALIN KODE SERVER</button>
+  <button class="secondary" id="enableAudio" type="button">AKTIFKAN SUARA TEMAN</button>
   <div class="members" id="members"><span class="member">Menunggu anggota...</span></div>
   <button class="ptt" id="ptt" disabled><span>🎙️</span><strong>TEKAN & TAHAN</strong><small>UNTUK BICARA</small></button>
   <p class="muted" id="talkStatus">Izinkan akses mikrofon untuk mulai bicara.</p>
@@ -64,6 +65,17 @@ const SUPABASE_URL = "https://ybvduunnrlsxpvpjuuwn.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_RqDAjWb7k53Q0uIw2wXv8w_4gT9vN66";
 
 const $ = id => document.getElementById(id);
+if (!window.supabase || typeof window.supabase.createClient !== "function") {
+  document.addEventListener("DOMContentLoaded", () => {
+    const status = $("status");
+    if (status) status.textContent = "SDK ERROR";
+    const message = document.createElement("p");
+    message.className = "notice";
+    message.textContent = "Library Supabase gagal dimuat. Periksa koneksi internet lalu muat ulang halaman.";
+    document.querySelector("main")?.appendChild(message);
+  });
+  throw new Error("Supabase JavaScript SDK tidak berhasil dimuat.");
+}
 const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const myId = crypto.randomUUID();
 let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false, pressHeld=false;
@@ -317,6 +329,7 @@ async function enterRoom(code,name){
    if(status==="SUBSCRIBED"){
     await channel.track({id:myId,talking:false});
     $("roomTitle").textContent="WALKIE TALKIE";$("roomCodeText").textContent=roomCode;
+    $("enableAudio").textContent="AKTIFKAN SUARA TEMAN";
     $("ptt").disabled=false;page("roomPage");setStatus("ONLINE");refreshMembers();beep(800);
    }else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"){
     setStatus("ERROR");alert("Gagal tersambung ke Supabase Realtime. Periksa pengaturan Realtime project.");
@@ -403,6 +416,9 @@ $("enableAudio").onclick=unlockRemoteAudio;
 $("copyCode").onclick=async()=>{try{await navigator.clipboard.writeText(roomCode);$("copyCode").textContent="KODE TERSALIN ✓";setTimeout(()=>$("copyCode").textContent="SALIN KODE SERVER",1500)}catch(e){prompt("Salin kode server:",roomCode)}};
 $("ptt").addEventListener("pointerdown",e=>{unlockRemoteAudio();startTalk(e);});
 ["pointerup","pointercancel","lostpointercapture"].forEach(ev=>$("ptt").addEventListener(ev,stopTalk));
+window.addEventListener("pointerup", e => {
+  if (pressHeld && e.target !== $("ptt")) stopTalk(e);
+});
 $("ptt").addEventListener("contextmenu",e=>e.preventDefault());
 document.addEventListener("visibilitychange",()=>{if(channel&&document.visibilityState==="visible")refreshMembers()});
 window.addEventListener("beforeunload",()=>{if(channel)client.removeChannel(channel);peers.forEach(pc=>pc.close());});

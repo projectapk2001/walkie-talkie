@@ -19,7 +19,7 @@ input{width:100%;padding:14px;border-radius:12px;border:1px solid #40596b;backgr
 </head>
 <body>
 <main>
- <header class="head"><div class="logo">📻</div><div><b>WALKIE TALKIE</b><small>Push to Talk • Online</small></div><div class="status" id="status">OFFLINE</div></header>
+ <header class="head"><div class="logo">📻</div><div><b>WALKIE TALKIE</b><small>Radio HT • Push to Talk</small></div><div class="status" id="status">OFFLINE</div></header>
 
  <section class="card" id="home">
   <h1>Walkie Talkie</h1><p class="muted">Pilih menu untuk mulai berkomunikasi.</p>
@@ -68,6 +68,7 @@ const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const myId = crypto.randomUUID();
 let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false, pressHeld=false;
 const peers=new Map();
+const pendingIce=new Map();
 const rtcConfig={iceServers:[
  {urls:"stun:stun.l.google.com:19302"},
  {urls:"stun:stun1.l.google.com:19302"}
@@ -75,18 +76,80 @@ const rtcConfig={iceServers:[
 
 function page(id){["home","createPage","joinPage","roomPage"].forEach(x=>$(x).classList.toggle("hidden",x!==id))}
 function setStatus(t){$("status").textContent=t}
-function beep(f=850,d=.09){try{const c=audioContext||new AudioContext();audioContext=c;const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.001,c.currentTime);g.gain.exponentialRampToValueAtTime(.12,c.currentTime+.01);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+d);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+d+.02)}catch(e){}}
+function beep(f=850,d=.09){
+  try{
+    const c=audioContext||new (window.AudioContext||window.webkitAudioContext)();
+    audioContext=c;
+    const o=c.createOscillator(),g=c.createGain();
+    o.type="square"; o.frequency.value=f;
+    g.gain.setValueAtTime(.0001,c.currentTime);
+    g.gain.exponentialRampToValueAtTime(.045,c.currentTime+.008);
+    g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+d);
+    o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime+d+.02);
+  }catch(e){}
+}
+function radioClick(opening=true){
+  // Dua klik/squelch singkat seperti radio HT saat kanal dibuka/ditutup.
+  beep(opening?1250:720, opening?.055:.075);
+}
 async function getMicrophone(){
- if(!navigator.mediaDevices?.getUserMedia)throw Error("Mikrofon memerlukan HTTPS atau localhost.");
- rawStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
- audioContext=new AudioContext();
- const source=audioContext.createMediaStreamSource(rawStream);
- const high=audioContext.createBiquadFilter();high.type="highpass";high.frequency.value=350;
- const low=audioContext.createBiquadFilter();low.type="lowpass";low.frequency.value=3000;
- const comp=audioContext.createDynamicsCompressor();comp.threshold.value=-24;comp.ratio.value=5;comp.attack.value=.004;comp.release.value=.15;
- const dest=audioContext.createMediaStreamDestination();
- source.connect(high);high.connect(low);low.connect(comp);comp.connect(dest);
- micTrack=dest.stream.getAudioTracks()[0];micTrack.enabled=false;
+  if(!navigator.mediaDevices?.getUserMedia) throw Error("Mikrofon memerlukan HTTPS atau localhost.");
+  rawStream = await navigator.mediaDevices.getUserMedia({
+    audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+  });
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  await audioContext.resume();
+
+  const source = audioContext.createMediaStreamSource(rawStream);
+  // Karakter radio HT: frekuensi sempit, kompresi kuat, dan saturasi halus.
+  const high = audioContext.createBiquadFilter();
+  high.type = "highpass"; high.frequency.value = 420; high.Q.value = 0.7;
+  const low = audioContext.createBiquadFilter();
+  low.type = "lowpass"; low.frequency.value = 2650; low.Q.value = 0.7;
+  const presence = audioContext.createBiquadFilter();
+  presence.type = "peaking"; presence.frequency.value = 1450;
+  presence.Q.value = 0.9; presence.gain.value = 3.5;
+
+  const shaper = audioContext.createWaveShaper();
+  const curve = new Float32Array(65536);
+  for(let i=0;i<curve.length;i++){
+    const x = (i * 2 / (curve.length - 1)) - 1;
+    curve[i] = Math.tanh(2.2 * x) / Math.tanh(2.2);
+  }
+  shaper.curve = curve;
+  shaper.oversample = "4x";
+
+  const comp = audioContext.createDynamicsCompressor();
+  comp.threshold.value = -28; comp.knee.value = 8;
+  comp.ratio.value = 7; comp.attack.value = 0.003; comp.release.value = 0.12;
+  const gain = audioContext.createGain();
+  gain.gain.value = 1.15;
+
+  const dest = audioContext.createMediaStreamDestination();
+  source.connect(high);
+  high.connect(low);
+  low.connect(presence);
+  presence.connect(shaper);
+  shaper.connect(comp);
+  comp.connect(gain);
+  gain.connect(dest);
+
+  // Noise radio sangat halus hanya ketika tombol PTT ditekan.
+  const noiseBuffer = audioContext.createBuffer(1, audioContext.sampleRate * 2, audioContext.sampleRate);
+  const noiseData = noiseBuffer.getChannelData(0);
+  for(let i=0;i<noiseData.length;i++) noiseData[i] = (Math.random()*2-1) * 0.012;
+  const noise = audioContext.createBufferSource();
+  noise.buffer = noiseBuffer; noise.loop = true;
+  const noiseFilter = audioContext.createBiquadFilter();
+  noiseFilter.type = "bandpass"; noiseFilter.frequency.value = 1700; noiseFilter.Q.value = 0.55;
+  const noiseGain = audioContext.createGain();
+  noiseGain.gain.value = 0;
+  noise.connect(noiseFilter); noiseFilter.connect(noiseGain); noiseGain.connect(dest);
+  noise.start();
+  window.radioNoiseGain = noiseGain;
+
+  micTrack = dest.stream.getAudioTracks()[0];
+  micTrack.enabled = false;
 }
 function signal(payload){channel?.send({type:"broadcast",event:"signal",payload:{...payload,from:myId}})}
 function peerFor(id){
@@ -152,38 +215,56 @@ async function enterRoom(code,name){
  }catch(e){console.error(e);alert("Tidak dapat masuk: "+e.message);await exitRoom()}
 }
 async function startTalk(e){
- e.preventDefault();pressHeld=true;
- if(!micTrack||isTalking||!channel)return;
- if(otherSpeakers().length){$("talkStatus").textContent="Tunggu teman selesai bicara...";return;}
- try{
-  await channel.track({id:myId,talking:true});
-  await new Promise(resolve=>setTimeout(resolve,350));
-  if(!pressHeld){await channel.track({id:myId,talking:false});refreshMembers();return;}
-  const contenders=presenceMembers().filter(x=>x.talking).map(x=>x.id).sort();
-  if(contenders.length&&contenders[0]!==myId){
-   await channel.track({id:myId,talking:false});
-   $("talkStatus").textContent="Teman lebih dulu berbicara. Tunggu sampai saluran kosong.";
-   refreshMembers();return;
+  if(e){e.preventDefault(); if(e.pointerId!==undefined){try{$("ptt").setPointerCapture(e.pointerId)}catch(err){}}}
+  if(pressHeld || !micTrack || isTalking || !channel) return;
+  pressHeld=true;
+  if(otherSpeakers().length){
+    pressHeld=false;
+    $("talkStatus").textContent="Tunggu teman selesai bicara...";
+    return;
   }
-  isTalking=true;micTrack.enabled=true;
-  $("ptt").classList.add("talking");
-  $("ptt").querySelector("strong").textContent="SEDANG BICARA";
-  $("talkStatus").textContent="Sedang mengirim suara radio...";
-  beep(1050,.07);
- }catch(err){
-  console.warn(err);await channel.track({id:myId,talking:false}).catch(()=>{});
-  $("talkStatus").textContent="Gagal mengambil giliran bicara. Coba lagi.";
- }
+  try{
+    // Umumkan permintaan bicara dahulu agar anggota lain menonaktifkan PTT.
+    await channel.track({id:myId,talking:true});
+    await new Promise(resolve=>setTimeout(resolve,450));
+    if(!pressHeld){await channel.track({id:myId,talking:false});refreshMembers();return;}
+    const contenders=presenceMembers().filter(x=>x.talking).map(x=>x.id).sort();
+    if(contenders.length && contenders[0]!==myId){
+      await channel.track({id:myId,talking:false});
+      pressHeld=false;
+      $("talkStatus").textContent="Teman lebih dulu mendapat giliran. Tunggu saluran kosong.";
+      refreshMembers(); return;
+    }
+    isTalking=true;
+    micTrack.enabled=true;
+    if(window.radioNoiseGain) window.radioNoiseGain.gain.setTargetAtTime(.20,audioContext.currentTime,.025);
+    $("ptt").classList.add("talking");
+    $("ptt").querySelector("strong").textContent="SEDANG BICARA";
+    $("talkStatus").textContent="Mengirim suara radio...";
+    radioClick(true);
+  }catch(err){
+    console.warn(err);
+    pressHeld=false;
+    await channel.track({id:myId,talking:false}).catch(()=>{});
+    $("talkStatus").textContent="Gagal mengambil giliran bicara. Coba lagi.";
+  }
 }
 async function stopTalk(e){
- if(e)e.preventDefault();pressHeld=false;
- if(!isTalking)return;
- isTalking=false;if(micTrack)micTrack.enabled=false;
- if(channel)await channel.track({id:myId,talking:false}).catch(()=>{});
- $("ptt").classList.remove("talking");
- $("ptt").querySelector("strong").textContent="TEKAN & TAHAN";
- $("talkStatus").textContent="Mikrofon tidak mengirim suara.";
- beep(620,.1);refreshMembers();
+  if(e)e.preventDefault();
+  pressHeld=false;
+  if(!isTalking){
+    if(channel) await channel.track({id:myId,talking:false}).catch(()=>{});
+    refreshMembers(); return;
+  }
+  isTalking=false;
+  if(micTrack)micTrack.enabled=false;
+  if(window.radioNoiseGain && audioContext)window.radioNoiseGain.gain.setTargetAtTime(0,audioContext.currentTime,.018);
+  if(channel)await channel.track({id:myId,talking:false}).catch(()=>{});
+  $("ptt").classList.remove("talking");
+  $("ptt").querySelector("strong").textContent="TEKAN & TAHAN";
+  $("talkStatus").textContent="Mikrofon tidak mengirim suara.";
+  radioClick(false);
+  refreshMembers();
 }
 async function exitRoom(){
  stopTalk();if(channel){try{await channel.untrack();await client.removeChannel(channel)}catch(e){}channel=null}
@@ -208,7 +289,7 @@ $("joinServer").onclick=()=>{
 $("leave").onclick=exitRoom;
 $("copyCode").onclick=async()=>{try{await navigator.clipboard.writeText(roomCode);$("copyCode").textContent="KODE TERSALIN ✓";setTimeout(()=>$("copyCode").textContent="SALIN KODE SERVER",1500)}catch(e){prompt("Salin kode server:",roomCode)}};
 $("ptt").addEventListener("pointerdown",startTalk);
-["pointerup","pointerleave","pointercancel","lostpointercapture"].forEach(ev=>$("ptt").addEventListener(ev,stopTalk));
+["pointerup","pointercancel","lostpointercapture"].forEach(ev=>$("ptt").addEventListener(ev,stopTalk));
 $("ptt").addEventListener("contextmenu",e=>e.preventDefault());
 document.addEventListener("visibilitychange",()=>{if(channel&&document.visibilityState==="visible")refreshMembers()});
 window.addEventListener("beforeunload",()=>{if(channel)client.removeChannel(channel)});

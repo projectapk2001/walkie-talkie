@@ -14,7 +14,7 @@ button,input{font:inherit}button{width:100%;border:0;border-radius:13px;padding:
 input{width:100%;padding:14px;border-radius:12px;border:1px solid #40596b;background:#101b25;color:white;font-size:16px;outline:none}label{display:block;font-size:13px;color:#c6d3dc;margin:14px 0 7px}.hidden{display:none!important}
 .status{font-size:11px;color:#b9cad4;margin-left:auto;border:1px solid var(--line);border-radius:30px;padding:7px 10px}
 .roomcode{font-size:25px;font-weight:bold;letter-spacing:4px;color:#a8e5ff;margin:10px 0}.ptt{width:190px;height:190px;border-radius:50%;margin:25px auto 12px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:radial-gradient(circle at 35% 25%,#62dfa0,#13804a 70%);border:8px solid #315d49;color:white;box-shadow:0 0 0 7px #203d30;touch-action:none;user-select:none}.ptt span{font-size:42px}.ptt strong{font-size:13px;letter-spacing:1px}.ptt.talking{background:radial-gradient(circle at 35% 25%,#ff9c82,#ae3834 70%);border-color:#713b39}
-.members{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;margin:15px 0}.member{background:#2b4050;padding:7px 11px;border-radius:20px;font-size:12px}.center{text-align:center}.notice{background:#12212c;border:1px solid #30495a;padding:11px;border-radius:12px;font-size:12px;color:#b7c9d5;margin-top:14px}.footer{text-align:center;color:#718796;font-size:11px;margin-top:24px}
+.members{display:none!important}.member{display:none}.center{text-align:center}.notice{background:#12212c;border:1px solid #30495a;padding:11px;border-radius:12px;font-size:12px;color:#b7c9d5;margin-top:14px}.footer{text-align:center;color:#718796;font-size:11px;margin-top:24px}
 </style>
 </head>
 <body>
@@ -46,7 +46,7 @@ input{width:100%;padding:14px;border-radius:12px;border:1px solid #40596b;backgr
 
  <section class="card hidden center" id="roomPage">
   <div style="display:flex;align-items:center;justify-content:space-between"><span class="muted" id="memberCount">MENGHUBUNGKAN...</span><button class="secondary" id="leave" style="width:auto;margin:0;padding:9px 12px">KELUAR</button></div>
-  <h2 id="roomTitle" style="margin-top:16px">Nama Server</h2>
+  <h2 id="roomTitle" style="margin-top:16px">WALKIE TALKIE</h2>
   <p class="muted">KODE SERVER</p><div class="roomcode" id="roomCodeText"></div>
   <button class="secondary" id="copyCode">SALIN KODE SERVER</button>
   <div class="members" id="members"><span class="member">Menunggu anggota...</span></div>
@@ -66,7 +66,7 @@ const SUPABASE_ANON_KEY = "sb_publishable_RqDAjWb7k53Q0uIw2wXv8w_4gT9vN66";
 const $ = id => document.getElementById(id);
 const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const myId = crypto.randomUUID();
-let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false;
+let channel=null, roomCode="", roomName="", rawStream=null, audioContext=null, micTrack=null, isTalking=false, pressHeld=false;
 const peers=new Map();
 const rtcConfig={iceServers:[
  {urls:"stun:stun.l.google.com:19302"},
@@ -115,10 +115,16 @@ async function onSignal(p){
  }catch(e){console.warn(e)}
 }
 function removePeer(id){const pc=peers.get(id);if(pc){pc.close();peers.delete(id)}document.getElementById("audio-"+id)?.remove()}
+function presenceMembers(){return Object.values(channel?.presenceState()||{}).flat();}
+function otherSpeakers(){return presenceMembers().filter(x=>x.id!==myId&&x.talking);}
 function refreshMembers(){
- const all=Object.values(channel?.presenceState()||{}).flat();
+ const all=presenceMembers();
  $("memberCount").textContent=all.length+" ANGGOTA TERHUBUNG";
- $("members").innerHTML=all.map(x=>`<span class="member">${x.id===myId?"● ":""}${String(x.name||"Anggota").replace(/[&<>"']/g,"")}</span>`).join("")||'<span class="member">Menunggu anggota...</span>';
+ $("members").innerHTML="";
+ const busy=otherSpeakers().length>0;
+ if(!isTalking&&$("ptt"))$("ptt").disabled=busy||!micTrack;
+ if(!isTalking&&busy)$("talkStatus").textContent="Saluran sedang digunakan. Tunggu teman selesai bicara.";
+ else if(!isTalking&&micTrack)$("talkStatus").textContent="Mikrofon siap. Tekan dan tahan untuk bicara.";
 }
 async function enterRoom(code,name){
  roomCode=code.trim().toUpperCase();roomName=name||"Server "+roomCode;
@@ -136,8 +142,8 @@ async function enterRoom(code,name){
   channel.on("presence",{event:"join"},({key})=>{if(key&&key!==myId)setTimeout(()=>{if(myId<key&&!peers.has(key))offerTo(key)},250)});
   channel.subscribe(async status=>{
    if(status==="SUBSCRIBED"){
-    await channel.track({id:myId,name:"Anggota"});
-    $("roomTitle").textContent=roomName;$("roomCodeText").textContent=roomCode;
+    await channel.track({id:myId,talking:false});
+    $("roomTitle").textContent="WALKIE TALKIE";$("roomCodeText").textContent=roomCode;
     $("ptt").disabled=false;page("roomPage");setStatus("ONLINE");refreshMembers();beep(800);
    }else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"){
     setStatus("ERROR");alert("Gagal tersambung ke Supabase Realtime. Periksa pengaturan Realtime project.");
@@ -145,8 +151,40 @@ async function enterRoom(code,name){
   });
  }catch(e){console.error(e);alert("Tidak dapat masuk: "+e.message);await exitRoom()}
 }
-function startTalk(e){e.preventDefault();if(!micTrack||isTalking)return;isTalking=true;micTrack.enabled=true;$("ptt").classList.add("talking");$("ptt").querySelector("strong").textContent="SEDANG BICARA";$("talkStatus").textContent="Suara sedang dikirim...";beep(1050,.07)}
-function stopTalk(e){if(e)e.preventDefault();if(!isTalking)return;isTalking=false;if(micTrack)micTrack.enabled=false;$("ptt").classList.remove("talking");$("ptt").querySelector("strong").textContent="TEKAN & TAHAN";$("talkStatus").textContent="Mikrofon tidak mengirim suara.";beep(620,.1)}
+async function startTalk(e){
+ e.preventDefault();pressHeld=true;
+ if(!micTrack||isTalking||!channel)return;
+ if(otherSpeakers().length){$("talkStatus").textContent="Tunggu teman selesai bicara...";return;}
+ try{
+  await channel.track({id:myId,talking:true});
+  await new Promise(resolve=>setTimeout(resolve,350));
+  if(!pressHeld){await channel.track({id:myId,talking:false});refreshMembers();return;}
+  const contenders=presenceMembers().filter(x=>x.talking).map(x=>x.id).sort();
+  if(contenders.length&&contenders[0]!==myId){
+   await channel.track({id:myId,talking:false});
+   $("talkStatus").textContent="Teman lebih dulu berbicara. Tunggu sampai saluran kosong.";
+   refreshMembers();return;
+  }
+  isTalking=true;micTrack.enabled=true;
+  $("ptt").classList.add("talking");
+  $("ptt").querySelector("strong").textContent="SEDANG BICARA";
+  $("talkStatus").textContent="Sedang mengirim suara radio...";
+  beep(1050,.07);
+ }catch(err){
+  console.warn(err);await channel.track({id:myId,talking:false}).catch(()=>{});
+  $("talkStatus").textContent="Gagal mengambil giliran bicara. Coba lagi.";
+ }
+}
+async function stopTalk(e){
+ if(e)e.preventDefault();pressHeld=false;
+ if(!isTalking)return;
+ isTalking=false;if(micTrack)micTrack.enabled=false;
+ if(channel)await channel.track({id:myId,talking:false}).catch(()=>{});
+ $("ptt").classList.remove("talking");
+ $("ptt").querySelector("strong").textContent="TEKAN & TAHAN";
+ $("talkStatus").textContent="Mikrofon tidak mengirim suara.";
+ beep(620,.1);refreshMembers();
+}
 async function exitRoom(){
  stopTalk();if(channel){try{await channel.untrack();await client.removeChannel(channel)}catch(e){}channel=null}
  peers.forEach(pc=>pc.close());peers.clear();document.querySelectorAll('audio[id^="audio-"]').forEach(a=>a.remove());
